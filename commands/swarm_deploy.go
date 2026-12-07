@@ -27,6 +27,7 @@ type SwarmDeployCommand struct {
 	ForceRecreateStack       bool     `help:"Force to recreate the target stack regardless whether the image hash changes" name:"force-recreate"`
 	Env                      []string `help:"OS ENV for stack."`
 	Registry                 []string `help:"Registry credentials" name:"registry"`
+	GitCommit                string   `help:"Deploy exactly this commit (full 40-character id) of the Git reference. Fails instead of deploying another commit." name:"git-commit"`
 	GitRepository            string   `arg:"" help:"Git repository to deploy from." name:"git-repo"`
 	Reference                string   `arg:"" help:"Reference of Git repository to deploy from." name:"git-ref"`
 	ProjectName              string   `arg:"" help:"Name of the Swarm stack." name:"project-name"`
@@ -36,6 +37,11 @@ type SwarmDeployCommand struct {
 
 // Run prepares a repository and deploys its files as a Docker Swarm stack.
 func (cmd *SwarmDeployCommand) Run(cmdCtx *exec.CommandExecutionContext) error {
+	if err := validateGitCommit(cmd.GitCommit); err != nil {
+		log.Error().Err(err).Msg("Invalid Git commit")
+		return err
+	}
+
 	log.Info().
 		Str("repository", cmd.GitRepository).
 		Strs("composePath", cmd.ComposeRelativeFilePaths).
@@ -107,6 +113,7 @@ func (cmd *SwarmDeployCommand) Run(cmdCtx *exec.CommandExecutionContext) error {
 	if err := prepareGitRepository(cmdCtx, gitRepositoryOptions{
 		repository:            cmd.GitRepository,
 		reference:             cmd.Reference,
+		commit:                cmd.GitCommit,
 		user:                  cmd.User,
 		password:              cmd.Password,
 		skipTLSVerify:         cmd.SkipTLSVerify,

@@ -56,10 +56,17 @@ Flags:
 | `--force-recreate` | | Recreate the stack even when image hashes did not change. |
 | `--env KEY=VALUE` | | Add a stack environment value; repeat for multiple values. |
 | `--registry VALUE` | | Add registry credentials; repeat for multiple registries. |
+| `--git-commit SHA` | | Deploy exactly this commit of `GIT_REF`; fail if it cannot be fetched. |
 
 Registry values use `username:password:server` or
 `username:password:host:port`. A value with the wrong number of colon-separated
 parts is logged and skipped.
+
+`--git-commit` takes a full 40-character commit id. The unpacker shallow-clones
+`GIT_REF`. If the reference has moved, it fetches the commit by id (the server
+must allow this, as GitHub and GitLab do). If the server refuses, it clones the
+full history of the reference. If the commit is still missing, the command fails
+and nothing is deployed.
 
 ## `undeploy`
 
@@ -91,8 +98,8 @@ compose-unpacker swarm-deploy [flags] \
   <GIT_REPO> <GIT_REF> <PROJECT_NAME> <DESTINATION> <COMPOSE_FILE...>
 ```
 
-It accepts the same Git, path, deployment-file, environment, registry, prune, and
-force-recreate flags as `deploy`. It also accepts `--pull` (`-f`) to pull images.
+It accepts the same Git, path, deployment-file, environment, git-commit,
+registry, prune, and force-recreate flags as `deploy`. It also accepts `--pull` (`-f`) to pull images.
 The deployment backend is Docker Swarm rather than normal Compose.
 
 ## `swarm-undeploy`
