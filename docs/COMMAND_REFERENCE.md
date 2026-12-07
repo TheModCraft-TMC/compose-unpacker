@@ -56,11 +56,23 @@ Flags:
 | `--force-recreate` | | Recreate the stack even when image hashes did not change. |
 | `--env KEY=VALUE` | | Add a stack environment value; repeat for multiple values. |
 | `--registry VALUE` | | Add registry credentials; repeat for multiple registries. |
+| `--input-file PATH` | | Read sensitive input from a JSON file and delete the file. `-` reads standard input. |
 | `--git-commit SHA` | | Deploy exactly this commit of `GIT_REF`; fail if it cannot be fetched. |
 
 Registry values use `username:password:server` or
 `username:password:host:port`. A value with the wrong number of colon-separated
 parts is logged and skipped.
+
+`--input-file` keeps secret values off the command line, where `docker inspect`
+and process listings would show them. The input is a JSON object; `env` entries
+are added after the `--env` values:
+
+```json
+{"env": ["DB_PASSWORD=value", "API_TOKEN=value"]}
+```
+
+A file is deleted right after it is read, even when it is invalid. Errors never
+quote the input. Unknown fields are rejected.
 
 `--git-commit` takes a full 40-character commit id. The unpacker shallow-clones
 `GIT_REF`. If the reference has moved, it fetches the commit by id (the server
@@ -98,8 +110,8 @@ compose-unpacker swarm-deploy [flags] \
   <GIT_REPO> <GIT_REF> <PROJECT_NAME> <DESTINATION> <COMPOSE_FILE...>
 ```
 
-It accepts the same Git, path, deployment-file, environment, git-commit,
-registry, prune, and force-recreate flags as `deploy`. It also accepts `--pull` (`-f`) to pull images.
+It accepts the same Git, path, deployment-file, environment, input-file,
+git-commit, registry, prune, and force-recreate flags as `deploy`. It also accepts `--pull` (`-f`) to pull images.
 The deployment backend is Docker Swarm rather than normal Compose.
 
 ## `swarm-undeploy`

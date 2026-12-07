@@ -2,6 +2,8 @@ package commands
 
 import (
 	"fmt"
+	"os"
+	"slices"
 	"strings"
 
 	"github.com/portainer/compose-unpacker/exec"
@@ -27,6 +29,7 @@ type DeployCommand struct {
 	ForceRecreateStack       bool     `help:"Force to recreate the target stack regardless whether the image hash changes" name:"force-recreate"`
 	Env                      []string `help:"OS ENV for stack" example:"key=value"`
 	Registry                 []string `help:"Registry credentials" name:"registry"`
+	InputFile                string   `help:"Read sensitive input as JSON with an env list of KEY=VALUE entries from this file, which is deleted after reading. Use - for standard input." name:"input-file"`
 	GitCommit                string   `help:"Deploy exactly this commit (full 40-character id) of the Git reference. Fails instead of deploying another commit." name:"git-commit"`
 	GitRepository            string   `arg:"" help:"Git repository to deploy from." name:"git-repo"`
 	Reference                string   `arg:"" help:"Reference of Git repository to deploy from." name:"git-ref"`
@@ -37,6 +40,14 @@ type DeployCommand struct {
 
 // Run prepares a repository and deploys its files as a Compose stack.
 func (cmd *DeployCommand) Run(cmdCtx *exec.CommandExecutionContext) error {
+	// Read and delete the sensitive input first, before anything can fail.
+	input, err := readSensitiveInput(cmd.InputFile, os.Stdin)
+	if err != nil {
+		log.Error().Err(err).Msg("Invalid sensitive input")
+		return err
+	}
+	env := append(slices.Clone(cmd.Env), input.Env...)
+
 	if err := validateGitCommit(cmd.GitCommit); err != nil {
 		log.Error().Err(err).Msg("Invalid Git commit")
 		return err
@@ -150,7 +161,7 @@ func (cmd *DeployCommand) Run(cmdCtx *exec.CommandExecutionContext) error {
 		Options: libstack.Options{
 			WorkingDir:  clonePath,
 			ProjectName: cmd.ProjectName,
-			Env:         cmd.Env,
+			Env:         env,
 			Registries:  registries,
 		},
 		ForceRecreate: cmd.ForceRecreateStack,
