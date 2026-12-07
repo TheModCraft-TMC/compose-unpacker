@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,9 +44,8 @@ func readSensitiveInput(path string, stdin io.Reader) (sensitiveInput, error) {
 		return input, err
 	}
 
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil {
+	// Unknown fields are ignored so a newer caller can add fields an older unpacker skips
+	if err := json.Unmarshal(data, &input); err != nil {
 		return sensitiveInput{}, errors.New("sensitive input is not valid JSON of the form {\"env\":[\"KEY=VALUE\"]}")
 	}
 

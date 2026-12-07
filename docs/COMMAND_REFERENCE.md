@@ -72,7 +72,7 @@ are added after the `--env` values:
 ```
 
 A file is deleted right after it is read, even when it is invalid. Errors never
-quote the input. Unknown fields are rejected.
+quote the input. Unknown fields are ignored, so newer callers can add fields.
 
 `--git-commit` takes a full 40-character commit id; the id of an annotated tag
 object is peeled to its commit. The unpacker shallow-clones `GIT_REF` without

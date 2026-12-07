@@ -44,7 +44,6 @@ func TestReadSensitiveInputErrorsDoNotQuoteValues(t *testing.T) {
 
 	for _, data := range []string{
 		`{"env":["DB_PASSWORD=` + testSecretValue + `"`,
-		`{"env":["DB_PASSWORD=` + testSecretValue + `"],"other":"` + testSecretValue + `"}`,
 		`{"env":["` + testSecretValue + `"]}`,
 		`{"env":["=` + testSecretValue + `"]}`,
 	} {
@@ -56,6 +55,14 @@ func TestReadSensitiveInputErrorsDoNotQuoteValues(t *testing.T) {
 		require.NotContains(t, err.Error(), testSecretValue)
 		require.NoFileExists(t, path)
 	}
+}
+
+func TestReadSensitiveInputIgnoresUnknownFields(t *testing.T) {
+	t.Parallel()
+
+	input, err := readSensitiveInput("-", strings.NewReader(`{"version":2,"env":["A=B"],"registries":["x"]}`))
+	require.NoError(t, err)
+	require.Equal(t, []string{"A=B"}, input.Env)
 }
 
 func TestReadSensitiveInputTooLarge(t *testing.T) {
