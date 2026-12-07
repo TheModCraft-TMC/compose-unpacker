@@ -9,7 +9,9 @@ compose-unpacker <command> --help
 ```
 
 Arguments shown inside `<angle brackets>` are positional. Flags can be placed
-before them. `COMPOSE_FILE...` means one or more paths may be provided.
+before them. Put `--` before the positional arguments when they can come from
+untrusted input: everything after it is positional, even a Compose file named
+like `--env=X=1`. `COMPOSE_FILE...` means one or more paths may be provided.
 
 ## Global flags
 
