@@ -2,6 +2,8 @@ package commands
 
 import (
 	"bytes"
+	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/go-git/go-billy/v5/osfs"
 	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/cache"
 	"github.com/go-git/go-git/v5/plumbing/object"
@@ -30,6 +33,7 @@ import (
 type gitRepositoryOptions struct {
 	repository            string
 	reference             string
+	commit                string
 	user                  string
 	password              string
 	skipTLSVerify         bool
@@ -38,6 +42,9 @@ type gitRepositoryOptions struct {
 	clonePath             string
 	sourceDir             string
 	unprotectMissingPaths map[string]struct{}
+	// pinnedInputs lists the deployment files (destination paths) that must come
+	// from the pinned commit even when --keep would preserve local changes
+	pinnedInputs []string
 }
 
 // disallowedFlatDestinations protects important system trees from flat mode,
@@ -215,6 +222,8 @@ func prepareGitRepository(cmdCtx *exec.CommandExecutionContext, opts gitReposito
 		return err
 	}
 
+	unprotectPinnedInputs(protectedPaths, tempOpts.clonePath, opts.sourceDir, opts.pinnedInputs)
+
 	if err := syncRepositoryWorktree(tempOpts.clonePath, opts.clonePath, protectedPaths, opts.sourceDir); err != nil {
 		log.Error().Err(err).Msg("Failed to synchronize Git repository")
 		return exec.ErrDeployComposeFailure
@@ -260,6 +269,8 @@ func prepareGitRepositorySourceDir(cmdCtx *exec.CommandExecutionContext, opts gi
 		return err
 	}
 
+	unprotectPinnedInputs(protectedPaths, tempOpts.clonePath, opts.sourceDir, opts.pinnedInputs)
+
 	if err := syncRepositoryWorktree(tempOpts.clonePath, opts.clonePath, protectedPaths, opts.sourceDir); err != nil {
 		log.Error().Err(err).Msg("Failed to synchronize Git repository source directory")
 		return exec.ErrDeployComposeFailure
@@ -269,7 +280,8 @@ func prepareGitRepositorySourceDir(cmdCtx *exec.CommandExecutionContext, opts gi
 }
 
 // cloneGitRepository replaces the old checkout with a shallow clone of one Git
-// reference. It returns the shared deployment error so callers see one category.
+// reference. When a commit is pinned, it checks out exactly that commit or fails.
+// It returns the shared deployment error so callers see one category.
 func cloneGitRepository(cmdCtx *exec.CommandExecutionContext, opts gitRepositoryOptions) error {
 	if _, err := os.Stat(opts.mountPath); err == nil {
 		if err := os.RemoveAll(opts.mountPath); err != nil {
@@ -299,26 +311,156 @@ func cloneGitRepository(cmdCtx *exec.CommandExecutionContext, opts gitRepository
 		Depth:           1,
 		InsecureSkipTLS: opts.skipTLSVerify && fips.CanTLSSkipVerify(),
 		Tags:            git.NoTags,
+		// A pinned commit is checked out on its own: the reference tip was not
+		// validated and must not be written to disk, even temporarily
+		NoCheckout: opts.commit != "",
 	}
 
-	log.Info().
-		Str("repository", opts.repository).
-		Str("path", opts.clonePath).
-		Str("url", gitOptions.URL).
-		Int("depth", gitOptions.Depth).
-		Msg("Cloning git repository")
-
-	// Portainer's wrapper prevents the checkout from writing through symlinks.
-	wt := portainergit.NewNoSymlinkFS(osfs.New(opts.clonePath))
-	dot := osfs.New(filesystem.JoinPaths(opts.clonePath, ".git"))
-	storer := gogitfs.NewStorage(dot, cache.NewObjectLRU(0))
-
-	if _, err := git.CloneContext(cmdCtx.Context, storer, wt, &gitOptions); err != nil {
+	repo, err := cloneInto(cmdCtx.Context, opts.clonePath, &gitOptions)
+	if err != nil {
 		log.Error().Err(err).Msg("Failed to clone Git repository")
 		return exec.ErrDeployComposeFailure
 	}
 
+	if opts.commit == "" {
+		return nil
+	}
+
+	if err := checkoutPinnedCommit(cmdCtx.Context, repo, opts.clonePath, gitOptions, opts.commit); err != nil {
+		log.Error().Err(err).Msg("Failed to check out the pinned Git commit")
+		return fmt.Errorf("%w: %w", exec.ErrDeployComposeFailure, err)
+	}
+
 	return nil
+}
+
+// cloneInto clones into clonePath. Portainer's wrapper prevents the checkout from
+// writing through symlinks.
+func cloneInto(ctx context.Context, clonePath string, gitOptions *git.CloneOptions) (*git.Repository, error) {
+	log.Info().
+		Str("path", clonePath).
+		Str("url", gitOptions.URL).
+		Int("depth", gitOptions.Depth).
+		Msg("Cloning git repository")
+
+	wt := portainergit.NewNoSymlinkFS(osfs.New(clonePath))
+	dot := osfs.New(filesystem.JoinPaths(clonePath, ".git"))
+	storer := gogitfs.NewStorage(dot, cache.NewObjectLRU(0))
+
+	return git.CloneContext(ctx, storer, wt, gitOptions)
+}
+
+// validateGitCommit accepts an empty value or a full 40-character SHA-1 commit id,
+// so a pinned commit can never be mistaken for a branch name or an option.
+func validateGitCommit(commit string) error {
+	if commit == "" {
+		return nil
+	}
+
+	if _, err := hex.DecodeString(commit); err != nil || len(commit) != 40 {
+		return fmt.Errorf("git commit %q must be a full 40-character hexadecimal commit id", commit)
+	}
+
+	return nil
+}
+
+// checkoutPinnedCommit checks out commit in a clone made without checkout. The
+// shallow clone of the reference already has it when the reference has not moved.
+// Otherwise the commit is fetched by id, and when the server does not allow that,
+// the full history of the reference is cloned. An annotated tag id is peeled to its
+// commit. It never falls back to another commit.
+func checkoutPinnedCommit(ctx context.Context, repo *git.Repository, clonePath string, gitOptions git.CloneOptions, commit string) error {
+	pinned := plumbing.NewHash(strings.ToLower(commit))
+
+	head, err := repo.Head()
+	if err != nil {
+		return fmt.Errorf("failed to read the cloned commit: %w", err)
+	}
+
+	target, err := resolvePinnedCommit(repo, pinned)
+	if err != nil {
+		log.Info().
+			Str("commit", pinned.String()).
+			Str("referenceCommit", head.Hash().String()).
+			Msg("Git reference moved, fetching the pinned commit")
+
+		if fetchErr := fetchCommit(ctx, repo, gitOptions, pinned); fetchErr != nil {
+			log.Warn().Err(fetchErr).Msg("Fetching the pinned commit by id failed, cloning the full reference history")
+
+			if err := os.RemoveAll(clonePath); err != nil {
+				return fmt.Errorf("failed to remove the shallow clone: %w", err)
+			}
+
+			gitOptions.Depth = 0
+			gitOptions.SingleBranch = true
+			if repo, err = cloneInto(ctx, clonePath, &gitOptions); err != nil {
+				return fmt.Errorf("failed to clone the full reference history: %w", err)
+			}
+		}
+
+		if target, err = resolvePinnedCommit(repo, pinned); err != nil {
+			return fmt.Errorf("pinned commit %s is not available from the repository: %w", pinned, err)
+		}
+	}
+
+	worktree, err := repo.Worktree()
+	if err != nil {
+		return err
+	}
+
+	if err := worktree.Checkout(&git.CheckoutOptions{Hash: target, Force: true}); err != nil {
+		return fmt.Errorf("failed to check out pinned commit %s: %w", target, err)
+	}
+
+	head, err = repo.Head()
+	if err != nil {
+		return fmt.Errorf("failed to read the checked out commit: %w", err)
+	}
+
+	if head.Hash() != target {
+		return fmt.Errorf("checked out commit %s instead of pinned commit %s", head.Hash(), target)
+	}
+
+	log.Info().Str("commit", target.String()).Msg("Checked out the pinned commit")
+
+	return nil
+}
+
+// resolvePinnedCommit returns the commit hash refers to: hash itself for a commit,
+// or the commit an annotated tag object points to.
+func resolvePinnedCommit(repo *git.Repository, hash plumbing.Hash) (plumbing.Hash, error) {
+	for range 10 {
+		if _, err := repo.CommitObject(hash); err == nil {
+			return hash, nil
+		}
+
+		tag, err := repo.TagObject(hash)
+		if err != nil {
+			return plumbing.ZeroHash, plumbing.ErrObjectNotFound
+		}
+
+		hash = tag.Target
+	}
+
+	return plumbing.ZeroHash, errors.New("too many nested tags")
+}
+
+// fetchCommit asks the server for one commit by id. Servers must allow this
+// (uploadpack.allowReachableSHA1InWant or allowTipSHA1InWant), as GitHub and GitLab do.
+func fetchCommit(ctx context.Context, repo *git.Repository, gitOptions git.CloneOptions, hash plumbing.Hash) error {
+	err := repo.FetchContext(ctx, &git.FetchOptions{
+		RemoteName:      git.DefaultRemoteName,
+		RefSpecs:        []config.RefSpec{config.RefSpec(hash.String() + ":refs/pinned/" + hash.String())},
+		Depth:           1,
+		Auth:            gitOptions.Auth,
+		InsecureSkipTLS: gitOptions.InsecureSkipTLS,
+		Tags:            git.NoTags,
+	})
+	if errors.Is(err, git.NoErrAlreadyUpToDate) {
+		return nil
+	}
+
+	return err
 }
 
 // protectedRepositoryPaths finds local files that synchronization must preserve:

@@ -9,7 +9,9 @@ compose-unpacker <command> --help
 ```
 
 Arguments shown inside `<angle brackets>` are positional. Flags can be placed
-before them. `COMPOSE_FILE...` means one or more paths may be provided.
+before them. Put `--` before the positional arguments when they can come from
+untrusted input: everything after it is positional, even a Compose file named
+like `--env=X=1`. `COMPOSE_FILE...` means one or more paths may be provided.
 
 ## Global flags
 
@@ -56,10 +58,39 @@ Flags:
 | `--force-recreate` | | Recreate the stack even when image hashes did not change. |
 | `--env KEY=VALUE` | | Add a stack environment value; repeat for multiple values. |
 | `--registry VALUE` | | Add registry credentials; repeat for multiple registries. |
+| `--input-file PATH` | | Read sensitive input from a JSON file and delete the file. `-` reads standard input. |
+| `--git-commit SHA` | | Deploy exactly this commit of `GIT_REF`; fail if it cannot be fetched. |
 
 Registry values use `username:password:server` or
 `username:password:host:port`. A value with the wrong number of colon-separated
 parts is logged and skipped.
+
+`--input-file` keeps secret values off the command line, where `docker inspect`
+and process listings would show them. The input is a JSON object; `env` entries
+are added after the `--env` values:
+
+```json
+{"env": ["DB_PASSWORD=value", "API_TOKEN=value"]}
+```
+
+A file is deleted right after it is read, even when it is invalid. Errors never
+quote the input. Unknown fields are ignored, so newer callers can add fields.
+
+`--git-commit` takes a full 40-character commit id; the id of an annotated tag
+object is peeled to its commit. The unpacker shallow-clones `GIT_REF` without
+checking it out, so files of an unvalidated newer commit never reach the disk.
+If the reference has moved, it fetches the commit by id (the server must allow
+this, as GitHub and GitLab do). If the server refuses, it clones the full history
+of the reference; the deployed `.git` directory then holds that history. If the
+commit is still missing, the command fails and nothing is deployed. Only the
+pinned commit is checked out.
+
+With `--keep`, a pinned deployment still takes its Compose inputs from the pinned
+commit, replacing local edits: the Compose files, `.env`, `portainer.yml` or
+`portainer.yaml`, and the `env_file` files those Compose files name (literal
+relative paths only). Other local changes and untracked files, such as bind-mount
+data, are kept. An input that is not in the commit is treated as user-managed and
+kept.
 
 ## `undeploy`
 
@@ -91,8 +122,8 @@ compose-unpacker swarm-deploy [flags] \
   <GIT_REPO> <GIT_REF> <PROJECT_NAME> <DESTINATION> <COMPOSE_FILE...>
 ```
 
-It accepts the same Git, path, deployment-file, environment, registry, prune, and
-force-recreate flags as `deploy`. It also accepts `--pull` (`-f`) to pull images.
+It accepts the same Git, path, deployment-file, environment, input-file,
+git-commit, registry, prune, and force-recreate flags as `deploy`. It also accepts `--pull` (`-f`) to pull images.
 The deployment backend is Docker Swarm rather than normal Compose.
 
 ## `swarm-undeploy`
