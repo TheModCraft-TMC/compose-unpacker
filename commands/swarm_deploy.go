@@ -133,6 +133,7 @@ func (cmd *SwarmDeployCommand) Run(cmdCtx *exec.CommandExecutionContext) error {
 		clonePath:             clonePath,
 		sourceDir:             cmd.SourceDir,
 		unprotectMissingPaths: unprotectMissingPaths,
+		pinnedInputs:          pinnedInputs(cmd.GitCommit, composeRelativeFilePaths),
 	}); err != nil {
 		return err
 	}

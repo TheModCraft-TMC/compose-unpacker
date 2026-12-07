@@ -83,6 +83,13 @@ of the reference; the deployed `.git` directory then holds that history. If the
 commit is still missing, the command fails and nothing is deployed. Only the
 pinned commit is checked out.
 
+With `--keep`, a pinned deployment still takes its Compose inputs from the pinned
+commit, replacing local edits: the Compose files, `.env`, `portainer.yml` or
+`portainer.yaml`, and the `env_file` files those Compose files name (literal
+relative paths only). Other local changes and untracked files, such as bind-mount
+data, are kept. An input that is not in the commit is treated as user-managed and
+kept.
+
 ## `undeploy`
 
 Remove a normal Docker Compose project:

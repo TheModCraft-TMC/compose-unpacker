@@ -42,6 +42,9 @@ type gitRepositoryOptions struct {
 	clonePath             string
 	sourceDir             string
 	unprotectMissingPaths map[string]struct{}
+	// pinnedInputs lists the deployment files (destination paths) that must come
+	// from the pinned commit even when --keep would preserve local changes
+	pinnedInputs []string
 }
 
 // disallowedFlatDestinations protects important system trees from flat mode,
@@ -219,6 +222,8 @@ func prepareGitRepository(cmdCtx *exec.CommandExecutionContext, opts gitReposito
 		return err
 	}
 
+	unprotectPinnedInputs(protectedPaths, tempOpts.clonePath, opts.sourceDir, opts.pinnedInputs)
+
 	if err := syncRepositoryWorktree(tempOpts.clonePath, opts.clonePath, protectedPaths, opts.sourceDir); err != nil {
 		log.Error().Err(err).Msg("Failed to synchronize Git repository")
 		return exec.ErrDeployComposeFailure
@@ -263,6 +268,8 @@ func prepareGitRepositorySourceDir(cmdCtx *exec.CommandExecutionContext, opts gi
 	if err := cloneGitRepository(cmdCtx, tempOpts); err != nil {
 		return err
 	}
+
+	unprotectPinnedInputs(protectedPaths, tempOpts.clonePath, opts.sourceDir, opts.pinnedInputs)
 
 	if err := syncRepositoryWorktree(tempOpts.clonePath, opts.clonePath, protectedPaths, opts.sourceDir); err != nil {
 		log.Error().Err(err).Msg("Failed to synchronize Git repository source directory")
