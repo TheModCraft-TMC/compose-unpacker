@@ -74,11 +74,14 @@ are added after the `--env` values:
 A file is deleted right after it is read, even when it is invalid. Errors never
 quote the input. Unknown fields are rejected.
 
-`--git-commit` takes a full 40-character commit id. The unpacker shallow-clones
-`GIT_REF`. If the reference has moved, it fetches the commit by id (the server
-must allow this, as GitHub and GitLab do). If the server refuses, it clones the
-full history of the reference. If the commit is still missing, the command fails
-and nothing is deployed.
+`--git-commit` takes a full 40-character commit id; the id of an annotated tag
+object is peeled to its commit. The unpacker shallow-clones `GIT_REF` without
+checking it out, so files of an unvalidated newer commit never reach the disk.
+If the reference has moved, it fetches the commit by id (the server must allow
+this, as GitHub and GitLab do). If the server refuses, it clones the full history
+of the reference; the deployed `.git` directory then holds that history. If the
+commit is still missing, the command fails and nothing is deployed. Only the
+pinned commit is checked out.
 
 ## `undeploy`
 

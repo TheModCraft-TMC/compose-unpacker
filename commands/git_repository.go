@@ -304,6 +304,9 @@ func cloneGitRepository(cmdCtx *exec.CommandExecutionContext, opts gitRepository
 		Depth:           1,
 		InsecureSkipTLS: opts.skipTLSVerify && fips.CanTLSSkipVerify(),
 		Tags:            git.NoTags,
+		// A pinned commit is checked out on its own: the reference tip was not
+		// validated and must not be written to disk, even temporarily
+		NoCheckout: opts.commit != "",
 	}
 
 	repo, err := cloneInto(cmdCtx.Context, opts.clonePath, &gitOptions)
@@ -354,30 +357,27 @@ func validateGitCommit(commit string) error {
 	return nil
 }
 
-// checkoutPinnedCommit makes the clone point at commit. The shallow clone of the
-// reference already has it when the reference has not moved. Otherwise the commit
-// is fetched by id, and when the server does not allow that, the full history of
-// the reference is cloned. It never falls back to another commit.
+// checkoutPinnedCommit checks out commit in a clone made without checkout. The
+// shallow clone of the reference already has it when the reference has not moved.
+// Otherwise the commit is fetched by id, and when the server does not allow that,
+// the full history of the reference is cloned. An annotated tag id is peeled to its
+// commit. It never falls back to another commit.
 func checkoutPinnedCommit(ctx context.Context, repo *git.Repository, clonePath string, gitOptions git.CloneOptions, commit string) error {
-	hash := plumbing.NewHash(strings.ToLower(commit))
+	pinned := plumbing.NewHash(strings.ToLower(commit))
 
 	head, err := repo.Head()
 	if err != nil {
 		return fmt.Errorf("failed to read the cloned commit: %w", err)
 	}
 
-	if head.Hash() == hash {
-		log.Info().Str("commit", hash.String()).Msg("Git reference is at the pinned commit")
-		return nil
-	}
+	target, err := resolvePinnedCommit(repo, pinned)
+	if err != nil {
+		log.Info().
+			Str("commit", pinned.String()).
+			Str("referenceCommit", head.Hash().String()).
+			Msg("Git reference moved, fetching the pinned commit")
 
-	log.Info().
-		Str("commit", hash.String()).
-		Str("referenceCommit", head.Hash().String()).
-		Msg("Git reference moved, fetching the pinned commit")
-
-	if _, err := repo.CommitObject(hash); err != nil {
-		if fetchErr := fetchCommit(ctx, repo, gitOptions, hash); fetchErr != nil {
+		if fetchErr := fetchCommit(ctx, repo, gitOptions, pinned); fetchErr != nil {
 			log.Warn().Err(fetchErr).Msg("Fetching the pinned commit by id failed, cloning the full reference history")
 
 			if err := os.RemoveAll(clonePath); err != nil {
@@ -390,10 +390,10 @@ func checkoutPinnedCommit(ctx context.Context, repo *git.Repository, clonePath s
 				return fmt.Errorf("failed to clone the full reference history: %w", err)
 			}
 		}
-	}
 
-	if _, err := repo.CommitObject(hash); err != nil {
-		return fmt.Errorf("pinned commit %s is not available from the repository: %w", hash, err)
+		if target, err = resolvePinnedCommit(repo, pinned); err != nil {
+			return fmt.Errorf("pinned commit %s is not available from the repository: %w", pinned, err)
+		}
 	}
 
 	worktree, err := repo.Worktree()
@@ -401,8 +401,8 @@ func checkoutPinnedCommit(ctx context.Context, repo *git.Repository, clonePath s
 		return err
 	}
 
-	if err := worktree.Checkout(&git.CheckoutOptions{Hash: hash, Force: true}); err != nil {
-		return fmt.Errorf("failed to check out pinned commit %s: %w", hash, err)
+	if err := worktree.Checkout(&git.CheckoutOptions{Hash: target, Force: true}); err != nil {
+		return fmt.Errorf("failed to check out pinned commit %s: %w", target, err)
 	}
 
 	head, err = repo.Head()
@@ -410,11 +410,32 @@ func checkoutPinnedCommit(ctx context.Context, repo *git.Repository, clonePath s
 		return fmt.Errorf("failed to read the checked out commit: %w", err)
 	}
 
-	if head.Hash() != hash {
-		return fmt.Errorf("checked out commit %s instead of pinned commit %s", head.Hash(), hash)
+	if head.Hash() != target {
+		return fmt.Errorf("checked out commit %s instead of pinned commit %s", head.Hash(), target)
 	}
 
+	log.Info().Str("commit", target.String()).Msg("Checked out the pinned commit")
+
 	return nil
+}
+
+// resolvePinnedCommit returns the commit hash refers to: hash itself for a commit,
+// or the commit an annotated tag object points to.
+func resolvePinnedCommit(repo *git.Repository, hash plumbing.Hash) (plumbing.Hash, error) {
+	for range 10 {
+		if _, err := repo.CommitObject(hash); err == nil {
+			return hash, nil
+		}
+
+		tag, err := repo.TagObject(hash)
+		if err != nil {
+			return plumbing.ZeroHash, plumbing.ErrObjectNotFound
+		}
+
+		hash = tag.Target
+	}
+
+	return plumbing.ZeroHash, errors.New("too many nested tags")
 }
 
 // fetchCommit asks the server for one commit by id. Servers must allow this
